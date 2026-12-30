@@ -75,6 +75,7 @@ class Settings:
     muse_webhook_url: str
     muse_api_key: str
     muse_webhook_secret: str
+    mcp_token: str
 
     db_path: Path
 
@@ -120,6 +121,10 @@ class Settings:
     def muse_configured(self) -> bool:
         return bool(self.muse_webhook_url)
 
+    @property
+    def mcp_configured(self) -> bool:
+        return bool(self.mcp_token)
+
     def required_llm_env_var(self) -> str:
         mapping = {
             "gemini": "GEMINI_API_KEY",
@@ -159,6 +164,10 @@ class Settings:
             "muse": {
                 "configured": self.muse_configured,
                 "inbound_secret_configured": bool(self.muse_webhook_secret),
+            },
+            "mcp": {
+                "configured": self.mcp_configured,
+                "endpoint": "/mcp",
             },
         }
 
@@ -205,5 +214,6 @@ def get_settings() -> Settings:
         muse_webhook_url=_env("MUSE_WEBHOOK_URL"),
         muse_api_key=_env("MUSE_API_KEY"),
         muse_webhook_secret=_env("MUSE_WEBHOOK_SECRET"),
+        mcp_token=_env_first(("FOFA_MCP_TOKEN", "MCP_BEARER_TOKEN")),
         db_path=resolve_db_path(is_vercel),
     )

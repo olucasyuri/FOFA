@@ -84,7 +84,8 @@ async def _handle_slash_shortcut(
             f"- GitHub: {'conectado' if st['github']['configured'] else 'não configurado'}",
             f"- Vercel: {'conectado' if st['vercel']['configured'] else 'não configurado'}",
             f"- E-mail: {'conectado' if st['email']['configured'] else 'não configurado'}",
-            f"- MUSE (WhatsApp): {'conectado' if st['muse']['configured'] else 'não configurado'}",
+            f"- MCP (MUSE/Kael): {'ativo em POST /mcp' if st['mcp']['configured'] else 'falta FOFA_MCP_TOKEN'}",
+            f"- MUSE Webhook saída: {'conectado' if st['muse']['configured'] else 'opcional'}",
             f"- Memórias salvas: `{storage.count_memories()}`",
             f"- Ações pendentes: `{storage.count_pending_actions()}`",
         ]

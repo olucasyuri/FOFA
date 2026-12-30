@@ -80,7 +80,20 @@ Abra no PC: `http://127.0.0.1:8000`
 
 ---
 
-## 4. Agente Local (Windows)
+## 4. Servidor MCP para o MUSE (Kael)
+
+A FOFA expõe um servidor **MCP Streamable HTTP (JSON-RPC 2.0, stateless)** em:
+
+```text
+POST https://fofa-ecru.vercel.app/mcp
+Authorization: Bearer <FOFA_MCP_TOKEN>
+```
+
+- Protocolos suportados: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`.
+- Métodos: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
+- **Segurança:** 13 ferramentas somente leitura, 2 internas (`fofa_memory_save`, `fofa_chat`) e 3 de ação externa (`fofa_github_request_create_issue`, `fofa_vercel_request_redeploy`, `fofa_email_request_send`) que **nunca executam automaticamente** — apenas entram na fila de aprovação humana do painel web da FOFA.
+
+## 5. Agente Local (Windows)
 
 ```powershell
 python companion/pc_agent.py --status

@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -16,6 +16,7 @@ from app import __version__
 from app.auth import verify_access
 from app.config import PROJECT_ROOT, get_settings
 from app.llm import run_agent_turn
+from app.mcp_server import handle_mcp_post
 from app.storage import get_storage
 from app.tools import build_default_registry
 
@@ -270,6 +271,17 @@ async def muse_inbound_webhook(request: Request, body: MuseWebhookRequest) -> di
         "reply": turn["reply"],
         "pending_actions": turn.get("pending_actions") or [],
     }
+
+
+@app.post("/mcp")
+async def mcp_post_endpoint(request: Request) -> Response:
+    """Stateless MCP Streamable HTTP endpoint consumed by MUSE (Kael)."""
+    return await handle_mcp_post(request, registry)
+
+
+@app.get("/mcp")
+async def mcp_get_endpoint() -> Response:
+    return Response(status_code=status.HTTP_405_METHOD_NOT_ALLOWED, headers={"Allow": "POST"})
 
 
 # Serve local PWA files via Uvicorn without crashing on Vercel if public/ is split onto CDN.

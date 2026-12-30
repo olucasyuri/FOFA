@@ -500,13 +500,14 @@
     els.memoryCount.textContent = String(data.memory_count ?? 0);
 
     const isSupabase = data.storage && data.storage.backend === "supabase";
+    const mcpOk = Boolean((data.mcp && data.mcp.configured) || (data.muse && data.muse.configured));
     const pills = [
       { label: isSupabase ? "Supabase" : "SQLite local", ok: isSupabase },
       { label: `IA (${data.llm.provider})`, ok: data.llm.configured },
       { label: "GitHub", ok: data.github.configured },
       { label: "Vercel", ok: data.vercel.configured },
       { label: "E-mail", ok: data.email.configured },
-      { label: "MUSE", ok: data.muse.configured },
+      { label: "MCP · MUSE", ok: mcpOk },
     ];
     els.statusPills.innerHTML = pills
       .map(

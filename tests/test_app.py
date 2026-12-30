@@ -34,6 +34,8 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("EMAIL_PASSWORD", raising=False)
     monkeypatch.delenv("MUSE_WEBHOOK_URL", raising=False)
     monkeypatch.delenv("MUSE_WEBHOOK_SECRET", raising=False)
+    monkeypatch.delenv("FOFA_MCP_TOKEN", raising=False)
+    monkeypatch.delenv("MCP_BEARER_TOKEN", raising=False)
     monkeypatch.setenv("LLM_PROVIDER", "gemini")
     return db_file
 
@@ -418,3 +420,152 @@ def test_supabase_storage_headers_crud_and_status(
     assert st["storage"]["supabase_configured"] is True
     assert st["memory_count"] == 3
     assert st["pending_actions_count"] == 0
+
+
+def test_mcp_server_auth_protocol_and_tools(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = TestClient(app)
+
+    # Unconfigured token returns 503
+    r503 = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert r503.status_code == 503
+
+    monkeypatch.setenv("FOFA_MCP_TOKEN", "fofa_mcp_test_secret")
+
+    # GET /mcp returns 405 Method Not Allowed
+    assert client.get("/mcp").status_code == 405
+
+    # Missing or invalid Bearer token returns 401 with WWW-Authenticate
+    r401_missing = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert r401_missing.status_code == 401
+    assert "Bearer" in r401_missing.headers.get("WWW-Authenticate", "")
+
+    r401_wrong = client.post(
+        "/mcp",
+        headers={"Authorization": "Bearer wrong-token"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+    )
+    assert r401_wrong.status_code == 401
+
+    auth_headers = {"Authorization": "Bearer fofa_mcp_test_secret"}
+
+    # Negotiate every supported protocol version
+    for ver in ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"):
+        init_res = client.post(
+            "/mcp",
+            headers=auth_headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": f"init-{ver}",
+                "method": "initialize",
+                "params": {"protocolVersion": ver, "capabilities": {}, "clientInfo": {"name": "kael"}},
+            },
+        )
+        assert init_res.status_code == 200
+        payload = init_res.json()
+        assert payload["result"]["protocolVersion"] == ver
+        assert payload["result"]["capabilities"] == {"tools": {}}
+        assert payload["result"]["serverInfo"]["name"] == "fofa-mcp"
+
+    # Notification returns 202 with empty body
+    notif = client.post(
+        "/mcp",
+        headers=auth_headers,
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+    )
+    assert notif.status_code == 202
+
+    # Ping
+    ping = client.post(
+        "/mcp",
+        headers=auth_headers,
+        json={"jsonrpc": "2.0", "id": 2, "method": "ping"},
+    )
+    assert ping.status_code == 200
+    assert ping.json()["result"] == {}
+
+    # tools/list returns 18 tools with name, description, inputSchema
+    tools_res = client.post(
+        "/mcp",
+        headers=auth_headers,
+        json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+    )
+    assert tools_res.status_code == 200
+    tools = tools_res.json()["result"]["tools"]
+    assert len(tools) == 18
+    for tool in tools:
+        assert "name" in tool and "description" in tool and "inputSchema" in tool
+
+    # tools/call fofa_status
+    st_call = client.post(
+        "/mcp",
+        headers=auth_headers,
+        json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "fofa_status", "arguments": {}}},
+    )
+    assert st_call.status_code == 200
+    assert st_call.json()["result"]["isError"] is False
+    assert "FOFA" in st_call.json()["result"]["content"][0]["text"]
+
+    # tools/call fofa_memory_save + fofa_memory_search
+    save_call = client.post(
+        "/mcp",
+        headers=auth_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "fofa_memory_save",
+                "arguments": {"content": "Kael conectado via MCP", "category": "integracao"},
+            },
+        },
+    )
+    assert save_call.status_code == 200
+    assert save_call.json()["result"]["isError"] is False
+
+    search_call = client.post(
+        "/mcp",
+        headers=auth_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {"name": "fofa_memory_search", "arguments": {"query": "Kael"}},
+        },
+    )
+    assert search_call.status_code == 200
+    assert "Kael conectado via MCP" in search_call.json()["result"]["content"][0]["text"]
+
+    # tools/call fofa_email_request_send queues pending action and MUST NOT invoke SMTP
+    smtp_called = False
+
+    def fail_smtp(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        nonlocal smtp_called
+        smtp_called = True
+        return {"sent": True}
+
+    monkeypatch.setattr("app.tools.email_tool._smtp_send_sync", fail_smtp)
+
+    email_req = client.post(
+        "/mcp",
+        headers=auth_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "fofa_email_request_send",
+                "arguments": {"to": "destino@example.com", "subject": "Oi", "body": "Via Kael"},
+            },
+        },
+    )
+    assert email_req.status_code == 200
+    assert smtp_called is False
+    assert "awaiting_user_approval" in email_req.json()["result"]["content"][0]["text"]
+
+    pending = client.get("/api/actions/pending").json()["actions"]
+    assert len(pending) == 1
+    assert pending[0]["tool_name"] == "email_send"
+    assert pending[0]["summary"].startswith("[Via MUSE/Kael]")
