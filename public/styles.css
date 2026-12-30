@@ -676,6 +676,84 @@ html, body {
   color: var(--text-muted);
 }
 
+/* Kael (MUSE) Async Relay Cards */
+.kael-card {
+  background: rgba(24, 16, 48, 0.85);
+  border: 1px solid rgba(192, 132, 252, 0.45);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(640px, 95%);
+}
+
+.kael-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-2);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.kael-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(192, 132, 252, 0.4);
+  color: var(--accent-2);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.kael-status .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-2);
+}
+
+.kael-status.pending .dot,
+.kael-status.processing .dot {
+  animation: pulse 1s ease-in-out infinite;
+}
+
+.kael-status.responded {
+  border-color: rgba(52, 211, 153, 0.4);
+  color: var(--success);
+}
+
+.kael-status.responded .dot {
+  background: var(--success);
+}
+
+.kael-status.failed {
+  border-color: rgba(248, 113, 113, 0.4);
+  color: var(--danger);
+}
+
+.kael-status.failed .dot {
+  background: var(--danger);
+}
+
+.kael-content {
+  font-size: 13.5px;
+  color: var(--text);
+  line-height: 1.45;
+}
+
+.kael-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 /* Interim Transcript */
 .interim-bar {
   padding: 6px 18px;

@@ -7,7 +7,7 @@ from typing import Any, Awaitable, Callable
 
 from app.config import Settings
 from app.storage import Storage
-from app.tools import email_tool, github_tool, memory_tool, muse_tool, vercel_tool
+from app.tools import email_tool, github_tool, kael_tool, memory_tool, muse_tool, vercel_tool
 
 ToolHandler = Callable[..., Awaitable[dict[str, Any]]]
 
@@ -291,6 +291,34 @@ def build_default_registry() -> "ToolRegistry":
                 f"Enviar mensagem no WhatsApp (via MUSE) para {a.get('recipient', '?')}"
             ),
         ),
+        # --- Kael / MUSE Relay (1) ---
+        ToolSpec(
+            name="ask_kael",
+            description=(
+                "Envia um pedido assíncrono para o Kael (agente MUSE do WhatsApp que já tem integrações "
+                "conectadas). A resposta do Kael aparece automaticamente nesta conversa assim que a "
+                "rotina agendada dele processar o pedido."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "content": {
+                        "type": "string",
+                        "description": "Descrição clara e completa do pedido para o Kael executar ou consultar.",
+                    },
+                    "request_type": {
+                        "type": "string",
+                        "enum": ["consulta", "relatorio", "whatsapp", "email", "github", "vercel", "geral"],
+                        "description": "Tipo do pedido enviado ao Kael.",
+                    },
+                },
+                "required": ["content"],
+            },
+            requires_approval=False,
+            handler=lambda settings, storage, session_id="", **kw: kael_tool.ask_kael(
+                storage, session_id=session_id, **kw
+            ),
+        ),
     ]
     return ToolRegistry(specs)
 
@@ -343,12 +371,14 @@ class ToolRegistry:
         arguments: dict[str, Any],
         settings: Settings,
         storage: Storage,
+        session_id: str = "",
     ) -> dict[str, Any]:
         spec = self.get(name)
         if not spec:
             return {"error": f"Ferramenta desconhecida: {name}"}
         try:
-            result = await spec.handler(settings, storage, **(arguments or {}))
+            extra = {"session_id": session_id} if name == "ask_kael" else {}
+            result = await spec.handler(settings, storage, **extra, **(arguments or {}))
             if not isinstance(result, dict):
                 return {"result": result}
             return result

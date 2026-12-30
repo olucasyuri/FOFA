@@ -287,6 +287,52 @@ MCP_TOOLS: tuple[McpToolDef, ...] = (
         backend_tool="email_send",
         queue_approval=True,
     ),
+    # --- FOFA -> Kael (MUSE) asynchronous request relay (2) ---
+    McpToolDef(
+        name="fofa_kael_pending_requests",
+        description=(
+            "[ESCRITA INTERNA / FILA DE PEDIDOS] Busca pedidos pendentes enviados pela FOFA para o Kael "
+            "processar (id, data/hora, tipo e conteúdo) e marca automaticamente como 'processing' "
+            "para evitar processamento duplicado."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "description": "Máximo de pedidos a buscar (1 a 50).", "default": 10},
+                "claim": {"type": "boolean", "description": "Se true, marca os pedidos como 'processing'.", "default": True},
+                "reclaim_stale_minutes": {
+                    "type": "integer",
+                    "description": "Reabre pedidos presos em 'processing' há mais de X minutos (0 desativa).",
+                    "default": 30,
+                },
+            },
+        },
+        annotations=_rw(False),
+        builtin="kael_pending",
+    ),
+    McpToolDef(
+        name="fofa_kael_submit_response",
+        description=(
+            "[ESCRITA INTERNA] Entrega a resposta do Kael para um pedido da FOFA (fecha o status para "
+            "'responded' ou 'failed') e publica automaticamente a resposta na conversa do usuário na FOFA."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "ID do pedido retornado por fofa_kael_pending_requests."},
+                "response": {"type": "string", "description": "Resposta final do Kael para exibir na FOFA."},
+                "status": {
+                    "type": "string",
+                    "enum": ["responded", "failed"],
+                    "description": "Status final do pedido.",
+                    "default": "responded",
+                },
+            },
+            "required": ["id", "response"],
+        },
+        annotations=_rw(False),
+        builtin="kael_respond",
+    ),
 )
 
 MCP_TOOL_MAP: dict[str, McpToolDef] = {tool.name: tool for tool in MCP_TOOLS}
@@ -385,6 +431,45 @@ async def _execute_mcp_tool(
     if tool_def.builtin == "list_pending":
         actions = storage.list_pending_actions()
         return _tool_text_result({"count": len(actions), "actions": actions})
+
+    if tool_def.builtin == "kael_pending":
+        limit = max(1, min(int(args.get("limit") or 10), 50))
+        claim = bool(args.get("claim", True))
+        reclaim_stale = int(args.get("reclaim_stale_minutes", 30))
+        items = storage.claim_pending_kael_requests(
+            limit=limit,
+            claim=claim,
+            reclaim_stale_minutes=reclaim_stale,
+        )
+        return _tool_text_result({"count": len(items), "requests": items})
+
+    if tool_def.builtin == "kael_respond":
+        req_id = str(args.get("id") or "").strip()
+        response_text = str(args.get("response") or "").strip()
+        final_status = str(args.get("status") or "responded").strip().lower()
+        if final_status not in {"responded", "failed"}:
+            final_status = "responded"
+        if not req_id or not response_text:
+            return _tool_text_result(
+                {"error": "Os campos 'id' e 'response' são obrigatórios."},
+                is_error=True,
+            )
+        updated = storage.submit_kael_response(req_id, response_text, status=final_status)
+        if not updated:
+            return _tool_text_result(
+                {"error": f"Pedido '{req_id}' não encontrado."},
+                is_error=True,
+            )
+        label = "Resposta do Kael (MUSE)" if final_status == "responded" else "Falha reportada pelo Kael (MUSE)"
+        storage.add_message(
+            updated["session_id"],
+            "assistant",
+            f"**{label}:**\n\n{response_text}",
+            tool_events=[
+                {"tool": "kael_response", "status": final_status, "request_id": updated["id"]}
+            ],
+        )
+        return _tool_text_result({"saved": True, "request": updated})
 
     if tool_def.builtin == "chat":
         message = str(args.get("message") or "").strip()

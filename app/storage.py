@@ -7,7 +7,7 @@ import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -100,10 +100,26 @@ class SQLiteStorage:
                     resolved_at TEXT
                 );
 
+                CREATE TABLE IF NOT EXISTS kael_requests (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    request_type TEXT NOT NULL DEFAULT 'consulta',
+                    content TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    response TEXT,
+                    created_at TEXT NOT NULL,
+                    claimed_at TEXT,
+                    responded_at TEXT
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_messages_session_created
                     ON messages(session_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_pending_actions_status
                     ON pending_actions(status, created_at);
+                CREATE INDEX IF NOT EXISTS idx_kael_requests_status_created
+                    ON kael_requests(status, created_at);
+                CREATE INDEX IF NOT EXISTS idx_kael_requests_session_created
+                    ON kael_requests(session_id, created_at);
                 """
             )
 
@@ -163,6 +179,7 @@ class SQLiteStorage:
         with self._connect() as conn:
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM pending_actions WHERE session_id = ?", (session_id,))
+            conn.execute("DELETE FROM kael_requests WHERE session_id = ?", (session_id,))
             cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return cursor.rowcount > 0
 
@@ -377,6 +394,147 @@ class SQLiteStorage:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM pending_actions WHERE status = 'pending'"
+            ).fetchone()
+        return int(row["cnt"]) if row else 0
+
+    # --- Kael (MUSE) Request Relay ---
+
+    def create_kael_request(
+        self,
+        session_id: str,
+        content: str,
+        request_type: str = "consulta",
+    ) -> dict[str, Any]:
+        req_id = f"kreq_{uuid.uuid4().hex[:12]}"
+        now = _utc_now()
+        clean_type = (request_type or "consulta").strip().lower()[:32]
+        clean_content = content.strip()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO kael_requests (id, session_id, request_type, content, status, created_at)
+                VALUES (?, ?, ?, ?, 'pending', ?)
+                """,
+                (req_id, session_id, clean_type, clean_content, now),
+            )
+        return {
+            "id": req_id,
+            "session_id": session_id,
+            "request_type": clean_type,
+            "content": clean_content,
+            "status": "pending",
+            "response": None,
+            "created_at": now,
+            "claimed_at": None,
+            "responded_at": None,
+        }
+
+    def get_kael_request(self, request_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM kael_requests WHERE id = ?", (request_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_kael_requests(
+        self,
+        session_id: str | None = None,
+        status: str | None = None,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if session_id:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(limit, 100)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM kael_requests {where_sql} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def claim_pending_kael_requests(
+        self,
+        limit: int = 10,
+        claim: bool = True,
+        reclaim_stale_minutes: int = 30,
+    ) -> list[dict[str, Any]]:
+        cap = max(1, min(int(limit or 10), 50))
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        with self._connect() as conn:
+            if reclaim_stale_minutes and reclaim_stale_minutes > 0:
+                cutoff = (now_dt - timedelta(minutes=int(reclaim_stale_minutes))).isoformat()
+                conn.execute(
+                    """
+                    UPDATE kael_requests
+                    SET status = 'pending', claimed_at = NULL
+                    WHERE status = 'processing' AND claimed_at IS NOT NULL AND claimed_at < ?
+                    """,
+                    (cutoff,),
+                )
+            rows = conn.execute(
+                """
+                SELECT * FROM kael_requests
+                WHERE status = 'pending'
+                ORDER BY created_at ASC, rowid ASC
+                LIMIT ?
+                """,
+                (cap,),
+            ).fetchall()
+            if not rows or not claim:
+                return [dict(row) for row in rows]
+
+            ids = [row["id"] for row in rows]
+            placeholders = ",".join("?" for _ in ids)
+            conn.execute(
+                f"""
+                UPDATE kael_requests
+                SET status = 'processing', claimed_at = ?
+                WHERE id IN ({placeholders}) AND status = 'pending'
+                """,
+                tuple([now, *ids]),
+            )
+            claimed_rows = conn.execute(
+                f"""
+                SELECT * FROM kael_requests
+                WHERE id IN ({placeholders}) AND status = 'processing' AND claimed_at = ?
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                tuple([*ids, now]),
+            ).fetchall()
+        return [dict(row) for row in claimed_rows]
+
+    def submit_kael_response(
+        self,
+        request_id: str,
+        response: str,
+        status: str = "responded",
+    ) -> dict[str, Any] | None:
+        final_status = status if status in {"responded", "failed"} else "responded"
+        now = _utc_now()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE kael_requests
+                SET status = ?, response = ?, responded_at = ?
+                WHERE id = ?
+                """,
+                (final_status, response, now, request_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM kael_requests WHERE id = ?", (request_id,)).fetchone()
+        return dict(row) if row else None
+
+    def count_active_kael_requests(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM kael_requests WHERE status IN ('pending', 'processing')"
             ).fetchone()
         return int(row["cnt"]) if row else 0
 
@@ -692,6 +850,136 @@ class SupabaseStorage:
             "GET",
             "pending_actions",
             params={"status": "eq.pending", "select": "id"},
+            extra_headers={"Prefer": "count=exact", "Range": "0-0"},
+        )
+        return _parse_content_range_total(resp.headers.get("content-range"))
+
+    # --- Kael (MUSE) Request Relay ---
+
+    def create_kael_request(
+        self,
+        session_id: str,
+        content: str,
+        request_type: str = "consulta",
+    ) -> dict[str, Any]:
+        req_id = f"kreq_{uuid.uuid4().hex[:12]}"
+        now = _utc_now()
+        payload = {
+            "id": req_id,
+            "session_id": session_id,
+            "request_type": (request_type or "consulta").strip().lower()[:32],
+            "content": content.strip(),
+            "status": "pending",
+            "response": None,
+            "created_at": now,
+            "claimed_at": None,
+            "responded_at": None,
+        }
+        resp = self._request(
+            "POST",
+            "kael_requests",
+            json_body=payload,
+            extra_headers={"Prefer": "return=representation"},
+        )
+        rows = resp.json() if resp.text.strip() else []
+        return rows[0] if rows else payload
+
+    def get_kael_request(self, request_id: str) -> dict[str, Any] | None:
+        resp = self._request(
+            "GET",
+            "kael_requests",
+            params={"id": f"eq.{request_id}", "select": "*", "limit": "1"},
+        )
+        rows = resp.json()
+        return rows[0] if rows else None
+
+    def list_kael_requests(
+        self,
+        session_id: str | None = None,
+        status: str | None = None,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {
+            "select": "*",
+            "order": "created_at.desc",
+            "limit": str(max(1, min(limit, 100))),
+        }
+        if session_id:
+            params["session_id"] = f"eq.{session_id}"
+        if status:
+            params["status"] = f"eq.{status}"
+        resp = self._request("GET", "kael_requests", params=params)
+        return resp.json()
+
+    def claim_pending_kael_requests(
+        self,
+        limit: int = 10,
+        claim: bool = True,
+        reclaim_stale_minutes: int = 30,
+    ) -> list[dict[str, Any]]:
+        cap = max(1, min(int(limit or 10), 50))
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+
+        if reclaim_stale_minutes and reclaim_stale_minutes > 0:
+            cutoff = (now_dt - timedelta(minutes=int(reclaim_stale_minutes))).isoformat()
+            self._request(
+                "PATCH",
+                "kael_requests",
+                params={"status": "eq.processing", "claimed_at": f"lt.{cutoff}"},
+                json_body={"status": "pending", "claimed_at": None},
+            )
+
+        resp = self._request(
+            "GET",
+            "kael_requests",
+            params={
+                "status": "eq.pending",
+                "select": "*",
+                "order": "created_at.asc",
+                "limit": str(cap),
+            },
+        )
+        rows = resp.json()
+        if not rows or not claim:
+            return rows
+
+        ids = [r["id"] for r in rows]
+        patch_resp = self._request(
+            "PATCH",
+            "kael_requests",
+            params={"id": f"in.({','.join(ids)})", "status": "eq.pending"},
+            json_body={"status": "processing", "claimed_at": now},
+            extra_headers={"Prefer": "return=representation"},
+        )
+        return patch_resp.json() if patch_resp.text.strip() else []
+
+    def submit_kael_response(
+        self,
+        request_id: str,
+        response: str,
+        status: str = "responded",
+    ) -> dict[str, Any] | None:
+        final_status = status if status in {"responded", "failed"} else "responded"
+        resp = self._request(
+            "PATCH",
+            "kael_requests",
+            params={"id": f"eq.{request_id}"},
+            json_body={
+                "status": final_status,
+                "response": response,
+                "responded_at": _utc_now(),
+            },
+            extra_headers={"Prefer": "return=representation"},
+        )
+        rows = resp.json() if resp.text.strip() else []
+        return rows[0] if rows else None
+
+    def count_active_kael_requests(self) -> int:
+        resp = self._request(
+            "GET",
+            "kael_requests",
+            params={"status": "in.(pending,processing)", "select": "id"},
             extra_headers={"Prefer": "count=exact", "Range": "0-0"},
         )
         return _parse_content_range_total(resp.headers.get("content-range"))

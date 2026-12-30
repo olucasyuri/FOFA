@@ -57,7 +57,7 @@ def test_health_and_status_open(isolated_env: Path) -> None:
     assert data["auth_enabled"] is False
     assert data["storage"]["backend"] == "sqlite"
     assert data["llm"]["configured"] is False
-    assert data["tools_count"] == 16
+    assert data["tools_count"] == 17
 
 
 def test_status_protected_with_fofa_and_legacy_access_key(
@@ -380,6 +380,19 @@ def test_supabase_storage_headers_crud_and_status(
             return FakeSyncResp(200, [{"id": "act_1", "status": "approved", "result": {"ok": True}}])
         if method == "GET" and url_str.endswith("/pending_actions"):
             return FakeSyncResp(200, [], headers={"content-range": "*/0"})
+        if method == "GET" and url_str.endswith("/kael_requests"):
+            params = kwargs.get("params") or {}
+            if params.get("select") == "id":
+                return FakeSyncResp(200, [], headers={"content-range": "*/0"})
+            return FakeSyncResp(200, [{"id": "kreq_1", "session_id": "s1", "request_type": "consulta", "content": "Oi", "status": "pending"}])
+        if method == "POST" and url_str.endswith("/kael_requests"):
+            return FakeSyncResp(201, [kwargs["json"]])
+        if method == "PATCH" and url_str.endswith("/kael_requests"):
+            body = kwargs.get("json") or {}
+            if body.get("status") == "processing":
+                assert kwargs.get("params", {}).get("status") == "eq.pending"
+                return FakeSyncResp(200, [{"id": "kreq_1", "status": "processing"}])
+            return FakeSyncResp(200, [{"id": "kreq_1", "status": body.get("status", "responded"), "response": body.get("response")}])
         raise AssertionError(f"Unexpected Supabase request: {method} {url_str}")
 
     monkeypatch.setattr(httpx.Client, "request", fake_request)
@@ -486,7 +499,7 @@ def test_mcp_server_auth_protocol_and_tools(
     assert ping.status_code == 200
     assert ping.json()["result"] == {}
 
-    # tools/list returns 18 tools with name, description, inputSchema
+    # tools/list returns 20 tools with name, description, inputSchema
     tools_res = client.post(
         "/mcp",
         headers=auth_headers,
@@ -494,7 +507,7 @@ def test_mcp_server_auth_protocol_and_tools(
     )
     assert tools_res.status_code == 200
     tools = tools_res.json()["result"]["tools"]
-    assert len(tools) == 18
+    assert len(tools) == 20
     for tool in tools:
         assert "name" in tool and "description" in tool and "inputSchema" in tool
 
@@ -569,3 +582,128 @@ def test_mcp_server_auth_protocol_and_tools(
     assert len(pending) == 1
     assert pending[0]["tool_name"] == "email_send"
     assert pending[0]["summary"].startswith("[Via MUSE/Kael]")
+
+
+def test_kael_request_relay_sqlite_and_mcp(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FOFA_MCP_TOKEN", "fofa_mcp_relay_secret")
+    auth_headers = {"Authorization": "Bearer fofa_mcp_relay_secret"}
+    client = TestClient(app)
+
+    # 1. User delegates a task via /kael shortcut
+    chat_res = client.post("/api/chat", json={"message": "/kael Verificar meus últimos e-mails"})
+    assert chat_res.status_code == 200
+    c_data = chat_res.json()
+    session_id = c_data["session_id"]
+    assert len(c_data["kael_requests"]) == 1
+    req = c_data["kael_requests"][0]
+    req_id = req["id"]
+    assert req["status"] == "pending"
+
+    # 2. Kael polls pending requests -> claims and marks processing
+    claim1 = client.post(
+        "/mcp",
+        headers=auth_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {"name": "fofa_kael_pending_requests", "arguments": {"limit": 5}},
+        },
+    )
+    assert claim1.status_code == 200
+    assert claim1.json()["result"]["isError"] is False
+    import json as _json
+    p1 = _json.loads(claim1.json()["result"]["content"][0]["text"])
+    assert p1["count"] == 1
+    assert p1["requests"][0]["id"] == req_id
+    assert p1["requests"][0]["status"] == "processing"
+
+    # 3. Second poll must NOT pick up the same request again
+    claim2 = client.post(
+        "/mcp",
+        headers=auth_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {"name": "fofa_kael_pending_requests", "arguments": {"limit": 5}},
+        },
+    )
+    p2 = _json.loads(claim2.json()["result"]["content"][0]["text"])
+    assert p2["count"] == 0
+
+    # 4. Kael submits final response
+    sub = client.post(
+        "/mcp",
+        headers=auth_headers,
+        json={
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "fofa_kael_submit_response",
+                "arguments": {"id": req_id, "response": "Você recebeu 2 e-mails importantes hoje."},
+            },
+        },
+    )
+    assert sub.status_code == 200
+    assert sub.json()["result"]["isError"] is False
+
+    # 5. REST endpoint reports responded and chat history contains Kael's reply
+    get_req = client.get(f"/api/kael/requests/{req_id}")
+    assert get_req.status_code == 200
+    assert get_req.json()["request"]["status"] == "responded"
+    assert "2 e-mails importantes" in get_req.json()["request"]["response"]
+
+    msgs = client.get(f"/api/sessions/{session_id}/messages").json()["messages"]
+    assert any("Resposta do Kael (MUSE)" in m["content"] for m in msgs)
+
+
+def test_supabase_kael_requests_claim_guard(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class FakeSyncResp:
+        def __init__(self, status_code: int, payload: Any) -> None:
+            self.status_code = status_code
+            self._payload = payload
+            self.headers: dict[str, str] = {}
+            self.text = "[]" if payload == [] else "ok"
+
+        def json(self) -> Any:
+            return self._payload
+
+    def fake_request(self: httpx.Client, method: str, url: str, **kwargs: Any) -> FakeSyncResp:
+        calls.append({"method": method, "url": str(url), "kwargs": kwargs})
+        if method == "POST":
+            return FakeSyncResp(201, [kwargs["json"]])
+        if method == "GET":
+            return FakeSyncResp(
+                200,
+                [{"id": "kreq_abc", "session_id": "s1", "request_type": "consulta", "content": "oi", "status": "pending"}],
+            )
+        if method == "PATCH":
+            body = kwargs.get("json") or {}
+            if body.get("status") == "processing":
+                assert kwargs.get("params", {}).get("status") == "eq.pending"
+                return FakeSyncResp(200, [{"id": "kreq_abc", "status": "processing"}])
+            if body.get("status") == "pending":
+                return FakeSyncResp(200, [])
+            return FakeSyncResp(200, [{"id": "kreq_abc", "status": "responded", "response": "Feito"}])
+        raise AssertionError(f"Unexpected {method} {url}")
+
+    monkeypatch.setattr(httpx.Client, "request", fake_request)
+    sb = SupabaseStorage("https://tkggfnvmtxcqpjxidcwm.supabase.co", "sb_secret_test")
+    created = sb.create_kael_request("s1", "oi", "consulta")
+    assert created["status"] == "pending"
+
+    claimed = sb.claim_pending_kael_requests(limit=5, claim=True)
+    assert len(claimed) == 1 and claimed[0]["status"] == "processing"
+
+    done = sb.submit_kael_response("kreq_abc", "Feito", "responded")
+    assert done is not None and done["status"] == "responded"

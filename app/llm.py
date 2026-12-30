@@ -48,10 +48,13 @@ def build_system_prompt(settings: Settings, storage: Storage) -> str:
         "sem usar o tom formal masculino 'senhor'.\n"
         "Regras importantes:\n"
         "1. Use as ferramentas disponíveis sempre que precisar consultar GitHub, Vercel, e-mails, memórias ou MUSE.\n"
-        "2. Nunca invente dados de repositórios, deploys, e-mails ou mensagens; se uma integração não estiver configurada, informe claramente.\n"
-        "3. Ferramentas de escrita/envio (criar issue, redeploy, enviar e-mail, enviar WhatsApp via MUSE) "
+        "2. Você tem a ferramenta `ask_kael` para enviar pedidos assíncronos ao Kael (agente MUSE no WhatsApp, que já tem integrações conectadas). "
+        "Sempre que o usuário pedir para consultar/pedir algo ao Kael, ou quando uma integração (GitHub, Vercel, e-mail, WhatsApp) "
+        "não estiver configurada diretamente aqui, use `ask_kael` e avise que a resposta dele vai aparecer automaticamente na tela assim que ele responder.\n"
+        "3. Nunca invente dados de repositórios, deploys, e-mails ou mensagens; se uma integração não estiver configurada, informe claramente.\n"
+        "4. Ferramentas de escrita/envio (criar issue, redeploy, enviar e-mail, enviar WhatsApp via MUSE) "
         "entram automaticamente em fila de aprovação humana. Quando isso acontecer, avise que o cartão de confirmação está disponível.\n"
-        "4. Como suas respostas também podem ser lidas em voz alta, prefira frases naturais, curtas e fáceis de ouvir.\n\n"
+        "5. Como suas respostas também podem ser lidas em voz alta, prefira frases naturais, curtas e fáceis de ouvir.\n\n"
         "Status atual das integrações:\n"
         + "\n".join(integrations_lines)
         + memory_block
@@ -64,6 +67,7 @@ def _format_json_block(data: Any) -> str:
 
 async def _handle_slash_shortcut(
     command_text: str,
+    session_id: str,
     settings: Settings,
     storage: Storage,
     registry: ToolRegistry,
@@ -161,7 +165,42 @@ async def _handle_slash_shortcut(
         lines = ["**Memórias salvas:**"]
         for m in items:
             lines.append(f"- [{m['category']}] {m['content']}")
-        return {"reply": "\n".join(lines), "tool_events": [], "pending_actions": []}
+        return {"reply": "\n".join(lines), "tool_events": [], "pending_actions": [], "kael_requests": []}
+
+    if cmd == "/kael":
+        if not arg:
+            active = storage.list_kael_requests(session_id=session_id, limit=5)
+            if not active:
+                return {
+                    "reply": "Use `/kael <seu pedido>` para enviar uma tarefa ou consulta ao Kael (MUSE).",
+                    "tool_events": [],
+                    "pending_actions": [],
+                    "kael_requests": [],
+                }
+            lines = ["**Últimos pedidos ao Kael:**"]
+            for req in active:
+                lines.append(f"- `{req['id']}` — **{req['status']}**: {req['content'][:80]}")
+            return {"reply": "\n".join(lines), "tool_events": [], "pending_actions": [], "kael_requests": []}
+
+        res = await registry.execute(
+            "ask_kael",
+            {"content": arg, "request_type": "consulta"},
+            settings,
+            storage,
+            session_id=session_id,
+        )
+        req_obj = res.get("request")
+        return {
+            "reply": (
+                f"Enviei seu pedido para o **Kael (MUSE)**! "
+                f"Assim que a rotina dele processar (`{req_obj['id']}`), a resposta aparece aqui automaticamente."
+                if req_obj
+                else f"Não consegui enviar ao Kael: {res.get('error', 'erro desconhecido')}"
+            ),
+            "tool_events": [{"tool": "ask_kael", "status": "ok" if req_obj else "error"}],
+            "pending_actions": [],
+            "kael_requests": [req_obj] if req_obj else [],
+        }
 
     return None
 
@@ -188,6 +227,7 @@ async def _dispatch_tool_call(
     registry: ToolRegistry,
     tool_events: list[dict[str, Any]],
     pending_actions: list[dict[str, Any]],
+    kael_requests: list[dict[str, Any]],
 ) -> dict[str, Any]:
     spec = registry.get(name)
     if not spec:
@@ -220,8 +260,10 @@ async def _dispatch_tool_call(
             ),
         }
 
-    result = await registry.execute(name, arguments, settings, storage)
+    result = await registry.execute(name, arguments, settings, storage, session_id=session_id)
     has_error = "error" in result
+    if name == "ask_kael" and not has_error and isinstance(result.get("request"), dict):
+        kael_requests.append(result["request"])
     tool_events.append(
         {
             "tool": name,
@@ -261,6 +303,7 @@ async def _run_gemini_loop(
     declarations = registry.gemini_declarations()
     tool_events: list[dict[str, Any]] = []
     pending_actions: list[dict[str, Any]] = []
+    kael_requests: list[dict[str, Any]] = []
 
     async with httpx.AsyncClient(timeout=LLM_TIMEOUT_SECONDS) as client:
         for _ in range(MAX_TOOL_ROUNDS):
@@ -280,6 +323,7 @@ async def _run_gemini_loop(
                     "reply": f"Falha ao consultar Gemini ({resp.status_code}): {resp.text[:300]}",
                     "tool_events": tool_events,
                     "pending_actions": pending_actions,
+                    "kael_requests": kael_requests,
                 }
 
             data = resp.json()
@@ -289,6 +333,7 @@ async def _run_gemini_loop(
                     "reply": "Não recebi resposta do modelo Gemini.",
                     "tool_events": tool_events,
                     "pending_actions": pending_actions,
+                    "kael_requests": kael_requests,
                 }
 
             model_content = candidates[0].get("content") or {}
@@ -302,6 +347,7 @@ async def _run_gemini_loop(
                     "reply": final_text or "Ação processada.",
                     "tool_events": tool_events,
                     "pending_actions": pending_actions,
+                    "kael_requests": kael_requests,
                 }
 
             contents.append({"role": "model", "parts": parts})
@@ -318,6 +364,7 @@ async def _run_gemini_loop(
                     registry,
                     tool_events,
                     pending_actions,
+                    kael_requests,
                 )
                 response_parts.append(
                     {
@@ -333,6 +380,7 @@ async def _run_gemini_loop(
         "reply": "Atingi o limite de chamadas de ferramentas nesta rodada. Tente reformular o pedido.",
         "tool_events": tool_events,
         "pending_actions": pending_actions,
+        "kael_requests": kael_requests,
     }
 
 
@@ -365,6 +413,7 @@ async def _run_openai_compatible_loop(
     tools = registry.openai_tools()
     tool_events: list[dict[str, Any]] = []
     pending_actions: list[dict[str, Any]] = []
+    kael_requests: list[dict[str, Any]] = []
 
     async with httpx.AsyncClient(timeout=LLM_TIMEOUT_SECONDS) as client:
         for _ in range(MAX_TOOL_ROUNDS):
@@ -384,6 +433,7 @@ async def _run_openai_compatible_loop(
                     "reply": f"Falha ao consultar {settings.llm_provider} ({resp.status_code}): {resp.text[:300]}",
                     "tool_events": tool_events,
                     "pending_actions": pending_actions,
+                    "kael_requests": kael_requests,
                 }
 
             data = resp.json()
@@ -393,6 +443,7 @@ async def _run_openai_compatible_loop(
                     "reply": f"Não recebi resposta do provedor {settings.llm_provider}.",
                     "tool_events": tool_events,
                     "pending_actions": pending_actions,
+                    "kael_requests": kael_requests,
                 }
 
             assistant_msg = choices[0].get("message") or {}
@@ -404,6 +455,7 @@ async def _run_openai_compatible_loop(
                     "reply": content or "Ação processada.",
                     "tool_events": tool_events,
                     "pending_actions": pending_actions,
+                    "kael_requests": kael_requests,
                 }
 
             messages.append(
@@ -437,6 +489,7 @@ async def _run_openai_compatible_loop(
                     registry,
                     tool_events,
                     pending_actions,
+                    kael_requests,
                 )
                 messages.append(
                     {
@@ -450,6 +503,7 @@ async def _run_openai_compatible_loop(
         "reply": "Atingi o limite de chamadas de ferramentas nesta rodada. Tente reformular o pedido.",
         "tool_events": tool_events,
         "pending_actions": pending_actions,
+        "kael_requests": kael_requests,
     }
 
 
@@ -462,8 +516,9 @@ async def run_agent_turn(
 ) -> dict[str, Any]:
     """Execute one full assistant turn (slash shortcut, diagnostic mode, or LLM tool loop)."""
     if user_message.strip().startswith("/"):
-        shortcut_res = await _handle_slash_shortcut(user_message, settings, storage, registry)
+        shortcut_res = await _handle_slash_shortcut(user_message, session_id, settings, storage, registry)
         if shortcut_res is not None:
+            shortcut_res.setdefault("kael_requests", [])
             return shortcut_res
 
     if not settings.llm_configured:
@@ -471,6 +526,7 @@ async def run_agent_turn(
             "reply": _build_no_llm_message(settings),
             "tool_events": [],
             "pending_actions": [],
+            "kael_requests": [],
         }
 
     history = storage.list_messages(session_id, limit=30)
@@ -487,4 +543,5 @@ async def run_agent_turn(
             "reply": f"Erro ao processar a solicitação com {settings.llm_provider}: {exc}",
             "tool_events": [],
             "pending_actions": [],
+            "kael_requests": [],
         }

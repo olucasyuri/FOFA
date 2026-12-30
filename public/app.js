@@ -34,6 +34,8 @@
     accessKey: initialKey,
     selectedVoiceName: localStorage.getItem(VOICE_PREF_STORAGE) || "",
     availableVoices: [],
+    activeKaelIds: new Set(),
+    kaelPollTimer: null,
   };
 
   const els = {
@@ -486,11 +488,127 @@
   }
 
   function resetChatStream() {
+    stopKaelPolling(true);
     els.chatStream.innerHTML = "";
     if (els.welcomeScreen) {
       els.chatStream.appendChild(els.welcomeScreen);
       els.welcomeScreen.classList.remove("hidden");
     }
+  }
+
+  function kaelStatusLabel(status) {
+    if (status === "processing") return "Kael processando...";
+    if (status === "responded") return "Respondido pelo Kael";
+    if (status === "failed") return "Falha no Kael";
+    return "Aguardando Kael...";
+  }
+
+  function updateKaelCardElement(card, req) {
+    const statusEl = card.querySelector(".kael-status");
+    if (!statusEl) return;
+    statusEl.className = `kael-status ${escapeHtml(req.status || "pending")}`;
+    statusEl.innerHTML = `<span class="dot"></span><span>${escapeHtml(kaelStatusLabel(req.status))}</span>`;
+  }
+
+  function appendKaelRequestCard(req) {
+    hideWelcome();
+    if (!req || !req.id) return;
+    const existing = els.chatStream.querySelector(`.kael-card[data-kael-id="${CSS.escape(req.id)}"]`);
+    if (existing) {
+      updateKaelCardElement(existing, req);
+      return;
+    }
+
+    const card = document.createElement("div");
+    card.className = "kael-card";
+    card.dataset.kaelId = req.id;
+
+    const header = document.createElement("div");
+    header.className = "kael-header";
+    header.innerHTML = `
+      <span>Ponte MUSE · Kael</span>
+      <span class="kael-status ${escapeHtml(req.status || "pending")}">
+        <span class="dot"></span><span>${escapeHtml(kaelStatusLabel(req.status))}</span>
+      </span>
+    `;
+
+    const body = document.createElement("div");
+    body.className = "kael-content";
+    body.textContent = req.content || "";
+
+    const meta = document.createElement("div");
+    meta.className = "kael-meta";
+    meta.textContent = `Tipo: ${req.request_type || "consulta"} · ID: ${req.id}`;
+
+    card.appendChild(header);
+    card.appendChild(body);
+    card.appendChild(meta);
+    els.chatStream.appendChild(card);
+    scrollChatBottom();
+
+    if (req.status === "pending" || req.status === "processing") {
+      state.activeKaelIds.add(req.id);
+      ensureKaelPolling();
+    }
+  }
+
+  function stopKaelPolling(clearSet = false) {
+    if (state.kaelPollTimer) {
+      clearInterval(state.kaelPollTimer);
+      state.kaelPollTimer = null;
+    }
+    if (clearSet) {
+      state.activeKaelIds.clear();
+    }
+  }
+
+  function ensureKaelPolling() {
+    if (state.kaelPollTimer || state.activeKaelIds.size === 0) return;
+    state.kaelPollTimer = setInterval(async () => {
+      if (state.activeKaelIds.size === 0) {
+        stopKaelPolling(false);
+        return;
+      }
+      const ids = Array.from(state.activeKaelIds);
+      for (const id of ids) {
+        try {
+          const data = await apiFetch(`/api/kael/requests/${encodeURIComponent(id)}`);
+          const req = data.request;
+          if (!req) {
+            state.activeKaelIds.delete(id);
+            continue;
+          }
+          const card = els.chatStream.querySelector(`.kael-card[data-kael-id="${CSS.escape(id)}"]`);
+          if (card) updateKaelCardElement(card, req);
+
+          if (req.status === "responded" || req.status === "failed") {
+            state.activeKaelIds.delete(id);
+            const alreadyRendered = els.chatStream.querySelector(
+              `[data-kael-reply-id="${CSS.escape(id)}"]`
+            );
+            if (!alreadyRendered && req.response) {
+              const title =
+                req.status === "responded"
+                  ? "Resposta do Kael (MUSE):"
+                  : "Falha reportada pelo Kael (MUSE):";
+              const msgEl = appendMessage(
+                "assistant",
+                `**${title}**\n\n${req.response}`,
+                [{ tool: "kael_response", status: req.status, request_id: id }]
+              );
+              msgEl.dataset.kaelReplyId = id;
+              speakText(`O Kael respondeu: ${req.response}`);
+            }
+            loadStatus();
+          }
+        } catch (_err) {
+          // ignore transient poll errors
+        }
+      }
+      if (state.activeKaelIds.size === 0) {
+        stopKaelPolling(false);
+      }
+    }, 8000);
   }
 
   function renderStatus(data) {
@@ -568,14 +686,22 @@
   async function openSession(sessionId) {
     try {
       const data = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`);
+      stopKaelPolling(true);
       state.sessionId = sessionId;
       els.activeSessionTitle.textContent = data.session.title || "Conversa";
       els.chatStream.innerHTML = "";
       for (const m of data.messages || []) {
-        appendMessage(m.role, m.content, m.tool_events || []);
+        const msgEl = appendMessage(m.role, m.content, m.tool_events || []);
+        const kEv = (m.tool_events || []).find((ev) => ev.tool === "kael_response" && ev.request_id);
+        if (kEv) msgEl.dataset.kaelReplyId = kEv.request_id;
       }
       for (const act of data.pending_actions || []) {
         appendApprovalCard(act);
+      }
+      for (const kreq of data.kael_requests || []) {
+        if (kreq.status === "pending" || kreq.status === "processing") {
+          appendKaelRequestCard(kreq);
+        }
       }
       loadSessions();
     } catch (err) {
@@ -643,6 +769,9 @@
       appendMessage("assistant", res.reply, res.tool_events || []);
       for (const action of res.pending_actions || []) {
         appendApprovalCard(action);
+      }
+      for (const kreq of res.kael_requests || []) {
+        appendKaelRequestCard(kreq);
       }
       if (els.activeSessionTitle.textContent === "FOFA Pronta") {
         els.activeSessionTitle.textContent = text.slice(0, 42);
@@ -741,6 +870,13 @@
 
   document.querySelectorAll(".chip").forEach((chip) => {
     chip.addEventListener("click", () => {
+      const prefill = chip.getAttribute("data-prefill");
+      if (prefill) {
+        els.chatInput.value = prefill;
+        autoResizeInput();
+        els.chatInput.focus();
+        return;
+      }
       const prompt = chip.getAttribute("data-prompt");
       if (prompt) sendMessage(prompt);
     });

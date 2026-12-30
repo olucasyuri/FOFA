@@ -72,6 +72,7 @@ async def status_endpoint() -> dict[str, Any]:
     storage = _get_storage()
     payload = settings.integration_status()
     payload["pending_actions_count"] = storage.count_pending_actions()
+    payload["active_kael_requests_count"] = storage.count_active_kael_requests()
     payload["memory_count"] = storage.count_memories()
     payload["tools_count"] = len(registry.all_specs())
     return payload
@@ -108,6 +109,7 @@ async def get_session_messages(session_id: str) -> dict[str, Any]:
         "session": session,
         "messages": storage.list_messages(session_id, limit=200),
         "pending_actions": storage.list_pending_actions(session_id=session_id),
+        "kael_requests": storage.list_kael_requests(session_id=session_id, limit=30),
     }
 
 
@@ -146,6 +148,7 @@ async def chat_endpoint(body: ChatRequest) -> dict[str, Any]:
         "reply": turn["reply"],
         "tool_events": turn.get("tool_events") or [],
         "pending_actions": turn.get("pending_actions") or [],
+        "kael_requests": turn.get("kael_requests") or [],
     }
 
 
@@ -217,6 +220,24 @@ async def reject_action(action_id: str) -> dict[str, Any]:
 async def list_memories(query: str = "") -> dict[str, Any]:
     storage = _get_storage()
     return {"memories": storage.search_memories(query=query, limit=100)}
+
+
+@app.get("/api/kael/requests", dependencies=[Depends(verify_access)])
+async def list_kael_requests_endpoint(
+    session_id: str | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    storage = _get_storage()
+    return {"requests": storage.list_kael_requests(session_id=session_id, status=status, limit=50)}
+
+
+@app.get("/api/kael/requests/{request_id}", dependencies=[Depends(verify_access)])
+async def get_kael_request_endpoint(request_id: str) -> dict[str, Any]:
+    storage = _get_storage()
+    req = storage.get_kael_request(request_id)
+    if not req:
+        raise HTTPException(status_code=404, detail="Pedido ao Kael não encontrado.")
+    return {"request": req}
 
 
 @app.delete("/api/memories/{memory_id}", dependencies=[Depends(verify_access)])

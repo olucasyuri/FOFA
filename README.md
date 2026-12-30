@@ -91,7 +91,12 @@ Authorization: Bearer <FOFA_MCP_TOKEN>
 
 - Protocolos suportados: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`.
 - Métodos: `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- **Segurança:** 13 ferramentas somente leitura, 2 internas (`fofa_memory_save`, `fofa_chat`) e 3 de ação externa (`fofa_github_request_create_issue`, `fofa_vercel_request_redeploy`, `fofa_email_request_send`) que **nunca executam automaticamente** — apenas entram na fila de aprovação humana do painel web da FOFA.
+- **Segurança:** 13 ferramentas somente leitura, 4 internas (`fofa_memory_save`, `fofa_chat`, `fofa_kael_pending_requests`, `fofa_kael_submit_response`) e 3 de ação externa (`fofa_github_request_create_issue`, `fofa_vercel_request_redeploy`, `fofa_email_request_send`) que **nunca executam automaticamente** — apenas entram na fila de aprovação humana do painel web da FOFA.
+- **Ponte assíncrona FOFA → Kael (`public.kael_requests`):**
+  1. Você pede na FOFA (por voz, texto ou `/kael <pedido>`).
+  2. A FOFA grava o pedido na tabela `kael_requests` (`pending`) e exibe um cartão ao vivo na tela.
+  3. A rotina agendada do Kael chama `fofa_kael_pending_requests` (marca como `processing` para evitar duplicidade) e devolve o resultado via `fofa_kael_submit_response` (`responded` ou `failed`).
+  4. A tela da FOFA detecta a resposta sozinha, exibe no chat e lê em voz feminina!
 
 ## 5. Agente Local (Windows)
 
