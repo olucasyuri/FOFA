@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#070a16" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>FOFA — Assistente Pessoal</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Backdrop for mobile drawer -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Sidebar / Drawer -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-brand">
+        <div class="mini-orb" aria-hidden="true"></div>
+        <div>
+          <h1 id="brand-name">FOFA</h1>
+          <span id="env-badge" class="env-badge">verificando...</span>
+        </div>
+        <button id="close-sidebar-btn" class="icon-btn mobile-only" title="Fechar menu" aria-label="Fechar menu">✕</button>
+      </div>
+
+      <button id="new-chat-btn" class="primary-btn full-width">+ Nova Conversa</button>
+
+      <section class="sidebar-section">
+        <div class="section-header">
+          <span>Integrações</span>
+          <button id="refresh-status-btn" class="text-btn" title="Atualizar status">Atualizar</button>
+        </div>
+        <div id="status-pills" class="status-pills">
+          <div class="status-pill loading">Carregando status...</div>
+        </div>
+      </section>
+
+      <section class="sidebar-section">
+        <div class="section-header">
+          <span>Voz feminina (pt-BR)</span>
+          <button id="test-voice-btn" class="text-btn" title="Ouvir amostra da voz">Testar voz</button>
+        </div>
+        <select id="voice-select" class="voice-select" aria-label="Selecionar voz feminina">
+          <option value="">Carregando vozes...</option>
+        </select>
+      </section>
+
+      <section class="sidebar-section grow">
+        <div class="section-header">
+          <span>Conversas</span>
+        </div>
+        <div id="sessions-list" class="sessions-list"></div>
+      </section>
+
+      <section class="sidebar-section">
+        <div class="section-header">
+          <span>Memórias (<span id="memory-count">0</span>)</span>
+          <button id="toggle-memories-btn" class="text-btn">Ver</button>
+        </div>
+        <div id="memories-panel" class="memories-panel hidden"></div>
+      </section>
+
+      <div class="sidebar-footer">
+        <button id="access-key-btn" class="ghost-btn full-width">Chave de acesso</button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="open-sidebar-btn" class="icon-btn mobile-only" title="Abrir menu" aria-label="Abrir menu">☰</button>
+          <div class="orb-wrapper">
+            <div id="fofa-orb" class="jarvis-orb state-idle" aria-hidden="true">
+              <div class="orb-ring ring-outer"></div>
+              <div class="orb-ring ring-inner"></div>
+              <div class="orb-core"></div>
+            </div>
+            <div class="orb-meta">
+              <span id="active-session-title" class="session-title">FOFA Pronta</span>
+              <span id="orb-state-label" class="orb-state-label">Aguardando comando</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <label class="toggle-chip" title="Falar respostas automaticamente">
+            <input type="checkbox" id="auto-speak-toggle" checked />
+            <span>Voz</span>
+          </label>
+          <label class="toggle-chip" title="Enviar automaticamente ao terminar de falar">
+            <input type="checkbox" id="auto-send-toggle" checked />
+            <span>Auto-enviar</span>
+          </label>
+          <button id="stop-speech-btn" class="ghost-btn hidden" title="Interromper fala">Parar voz</button>
+        </div>
+      </header>
+
+      <div id="chat-stream" class="chat-stream">
+        <div id="welcome-screen" class="welcome-screen">
+          <div class="hero-orb" aria-hidden="true">
+            <div class="orb-ring ring-outer"></div>
+            <div class="orb-ring ring-inner"></div>
+            <div class="orb-core"></div>
+          </div>
+          <h2>Olá! Eu sou a FOFA.</h2>
+          <p>
+            Como posso te ajudar hoje? Estou pronta no <strong>PC e celular</strong> para consultar
+            <strong>GitHub</strong>, <strong>Vercel</strong>, <strong>E-mail</strong>, sua memória no
+            <strong>Supabase</strong> e a ponte <strong>MUSE (WhatsApp)</strong>.
+          </p>
+          <div class="quick-chips">
+            <button class="chip" data-prompt="Faça um briefing rápido do meu dia: status dos deploys na Vercel, repositórios recentes no GitHub e últimos e-mails.">Briefing do dia</button>
+            <button class="chip" data-prompt="/vercel">Deploys na Vercel</button>
+            <button class="chip" data-prompt="/email">Últimos e-mails</button>
+            <button class="chip" data-prompt="/github">Repositórios GitHub</button>
+            <button class="chip" data-prompt="/muse">Status MUSE</button>
+            <button class="chip" data-prompt="/status">Diagnóstico geral</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="interim-bar" class="interim-bar hidden"></div>
+
+      <footer class="composer-bar">
+        <button id="mic-btn" class="mic-btn" title="Falar comando (pt-BR)" aria-label="Ativar microfone">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+          </svg>
+        </button>
+
+        <textarea
+          id="chat-input"
+          class="chat-input"
+          rows="1"
+          placeholder="Converse com a FOFA ou toque no microfone... (ex.: /status)"
+        ></textarea>
+
+        <button id="send-btn" class="send-btn" title="Enviar mensagem" aria-label="Enviar">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13"/>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+          </svg>
+        </button>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Access Key Modal -->
+  <div id="auth-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3>Chave de acesso</h3>
+      <p>A FOFA está protegida neste servidor. Informe sua <code>FOFA_ACCESS_KEY</code>.</p>
+      <input id="auth-key-input" type="password" class="modal-input" placeholder="Cole sua chave de acesso" autocomplete="current-password" />
+      <div id="auth-error" class="modal-error hidden"></div>
+      <div class="modal-actions">
+        <button id="auth-clear-btn" class="ghost-btn">Limpar</button>
+        <button id="auth-save-btn" class="primary-btn">Desbloquear</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+# Python & virtual environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Secrets & local config
+.env
+.env.local
+.env.*.local
+
+# Local runtime data
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Vercel & IDE
+.vercel/
+.vscode/
+.idea/

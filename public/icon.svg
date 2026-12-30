@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="fofaGrad" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </linearGradient>
+    <radialGradient id="fofaCore" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fdf4ff"/>
+      <stop offset="55%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </radialGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="#070a16"/>
+  <circle cx="64" cy="64" r="46" stroke="url(#fofaGrad)" stroke-opacity="0.35" stroke-width="4"/>
+  <circle cx="64" cy="64" r="36" stroke="url(#fofaGrad)" stroke-width="4.5" stroke-dasharray="20 9"/>
+  <circle cx="64" cy="64" r="24" stroke="#e9d5ff" stroke-width="2.2" stroke-opacity="0.8"/>
+  <circle cx="64" cy="64" r="14" fill="url(#fofaCore)"/>
+  <circle cx="64" cy="64" r="5.5" fill="#ffffff"/>
+</svg>

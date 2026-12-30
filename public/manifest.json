@@ -1,0 +1,18 @@
+{
+  "name": "FOFA — Assistente Pessoal",
+  "short_name": "FOFA",
+  "description": "Assistente pessoal híbrida com voz feminina (pt-BR), Supabase, GitHub, Vercel, E-mail e ponte MUSE.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070a16",
+  "theme_color": "#070a16",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
